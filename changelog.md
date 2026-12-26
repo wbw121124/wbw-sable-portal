@@ -5,7 +5,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project tries to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased Changes]
-None currently
+
+### Changed
+
+- **Forked and rebranded as `wbw's sable portals`** (modid `wbw_sable_portals`) on top of
+  Immersive Portals for NeoForge 6.0.7; upstream module ids renamed to
+  `wbw_sptl_core` / `wbw_sptl_misc` / `wbw_sptl_peripheral`.
+- Declared hard dependency on Sable `>=2.0.3`.
+- License: new code under PolyForm Shield 1.0.0; ImmPtl base stays Apache-2.0.
+
+### Fixed
+
+- Build: NeoForged maven reachable via `neoforged_maven_url` property override (GFW mirror).
+- Build: removed unreachable `maven.tterrag.com` repository.
+- Build: removed dead dependency `maven.modrinth:stitch:4.0.1` (404 on Modrinth, unreferenced).
 
 ## [6.0.7] - 2025-06-18
 

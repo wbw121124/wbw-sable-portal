@@ -11,7 +11,7 @@ import qouteall.imm_ptl.peripheral.PeripheralModMain;
 @Mod(PeripheralModEntry.MODID)
 public class PeripheralModEntry {
 
-    public static final String MODID = "imm_ptl";
+    public static final String MODID = "wbw_sptl_peripheral";
 
     public static final DeferredRegister.DataComponents DATA_COMPONENTS_REGISTRAR = DeferredRegister.createDataComponents(MODID);
 
