@@ -1,8 +1,11 @@
 # 风系统设计文档（M3 实现前规格）
 
-- 状态：修订版（T1/T2/T3/T4 已据 spike-s2 关闭；待 lead 评审）
-- 日期：2026-12-26（初稿）／2026-12-26 修订（task-7）
-- 作者：wind-spec（task-3 初稿，task-7 修订）
+- 状态：**规格 + M3-core 已实现**（`ee4edbf` 纯数学核心 45 测、`1569cf8` 配置与
+  同步包 23 测，`gradlew test` 68/68 绿）；剩余接线：PressureQuery 实现、
+  服务端 tick 循环（待 M1）、粒子/音效表现层、U1 力单位冒烟（§9.2）
+- 日期：2026-12-26（初稿）／2026-12-26 修订（task-7）／2026-12-26 勘误（task-11，
+  与实现 `ee4edbf`/`1569cf8` 对齐）
+- 作者：wind-spec（task-3 初稿，task-7 修订，task-11 勘误）
 - 依赖文档：
   - [`spike-s1-render-context.md`](spike-s1-render-context.md)（ImmPtl × Sable 渲染上下文，R-E 位姿投影风险）
   - [`spike-s2-sable-api.md`](spike-s2-sable-api.md)（Sable 气压查询 / 受力入口 / 位姿投影；task-2 已完成，commit `5aaa7d2`，Sable main `b3ce94b2`——本文 T1/T2/T3/T4 据其结论关闭）
@@ -64,7 +67,7 @@ v = sgn(ΔP) · k · √( 2·|ΔP|·101325 / ρ )                 （公式 1）
 设门对 A ↔ B（A 为源门实体所在侧，B 为 `dimensionTo` 目的地侧），
 两侧外法线 n̂_A、n̂_B 分别指向各自维度中**背离门洞**的方向（A 侧即
 `Portal.getNormal()`，B 侧用关联目标门实体的 `getNormal()`，无目标门实体时由
-destination 旋转推导——推导细节 TBD，见 §9）。
+destination 旋转推导——推导细节属 A1（实现期确认，见 §9.1/§9.4））。
 
 - **ΔP > 0（P_A 更高）**：气流从 A 侧穿过门洞流向 B 侧。
   - A 侧（高压侧）：**吸**，区域速度方向 = **−n̂_A**（指向门洞）；
@@ -234,7 +237,7 @@ v̂（高轴，`axisH`）。侧 i 的作用域：
 
 ```
 R_i = { p : p = C_i + n̂_i·t + û·x + v̂·y,
-            0 ≤ t ≤ L,
+            0 < t < L,
             |x| ≤ w(t)/2,  |y| ≤ h(t)/2 }              （公式 11）
 
 w(t) = w · (1 + β·t/L)      h(t) = h · (1 + β·t/L)     （公式 12）
@@ -247,6 +250,9 @@ L    = min(wind.regionMaxLength, max(w, h))             （公式 13）
 - β = `wind.regionTaper`（默认 **0.25**）：t=0 处截面恰为门矩形（§任务要求
   "截面=门矩形"即指 mouth 处），沿 t 线性外扩成锥台；β=0 退化为直柱。
 - 两侧区域分别位于各自维度：R_A ⊂ dim_A，R_B ⊂ dim_B。
+- **开区间约定（裁决②）**：成员判定取 t ∈ (0, L)——t=L 不含（满足 §8.3），
+  t=0 门平面为测度零边界（穿门实体由 ImmPtl 翻转，影响可忽略）；公式 12/14
+  的几何/速度本身仍在 [0, L] 上有定义（t=0 截面即门矩形、t=L 处 V=0）。
 - 门附着于子维度时，C_i/n̂_i/û/v̂ 先经 `projectOutOfSubLevel` 投影到全局再
   构造 R_i（§2.1）；实体判定在全局坐标系进行（候选实体 AABB 查询用投影后的
   保守 AABB）。
@@ -260,7 +266,8 @@ V(t) = V₀ · (1 − t/L)^γ / (1 + β·t/L)²          （公式 14）
 ```
 
 - V₀ = |公式 1| 的结果（门口风速，m/s）；γ = `wind.velocityFalloff`（默认 1.0）。
-- t = 0 处 V = V₀；t = L 处 V = 0（边界半开，§7.13）。
+- t = 0 处 V = V₀；t = L 处 V = 0（公式定义域 [0, L]；成员判定为开区间
+  (0, L)，见 §3.1 裁决②与 §7.13）。
 - 方向：§1.2（整侧恒定，不随 t 变）。
 
 ### 3.3 实体遍历（AABB 查询）
@@ -296,10 +303,15 @@ V(t) = V₀ · (1 − t/L)^γ / (1 + β·t/L)²          （公式 14）
 | `flags` | unsigned byte | bit0 = active；bit1 = `flowAtoB`（ΔP>0 为 1）；bit2–7 保留置 0 |
 | `v0` | float | 门口风速模长 V₀（m/s，≥0；方向由 bit1 决定） |
 | `deltaP` | float | 带符号 ΔP（atm），供调试 UI/音效微调 |
-| `serverTick` | varint | 服务端 game time，用于丢弃乱序旧包 |
+| `serverTick` | varlong | 服务端 game time，用于丢弃乱序旧包 |
 
 门的 w/h/法线/destination 不进包：客户端从 ImmPtl 门实体同步数据推导（§9），
 避免重复同步；缩放变化由 ImmPtl 自身同步触发客户端重算区域。
+
+**线材精度（勘误补注）**：`v0`/`deltaP` 按本节规格以 **float** 传输，逻辑态
+`WindState` 为 **double** —— store/payload 往返按 **1e-6 容差**比较（flags 位
+精确），双精度差（如 0.02 → 0.02f → 0.0200000003）是线材精度而非 bug；编解码
+层 NaN 位级精确（`floatToIntBits`），入 store 时由 `WindState` 归零（§7.3）。
 
 ### 4.3 发送策略
 
@@ -328,7 +340,8 @@ N = clamp( round( particleRate · V̄ / particleRefSpeed ), 0, particleRateCap )
   - V̄ 取门口 V₀（表现层无需逐点采样）。
 - 粒子速度 **∝ 风速**：`speed = V₀ × particleSpeedScale`（默认 1.0），方向 = 区域场方向
   + ±10% 随机抖动；寿命 `particleLifetime`（默认 40 tick = 2 s）。
-- 出生点：两侧区域 mouth 附近随机点（t ∈ [0, 0.2L]，截面内均匀）；
+- 出生点：两侧区域 mouth 附近随机点（t ∈ (0, 0.2L]，截面内均匀，与 §3.1
+  开区间约定一致）；
   每侧按各自维度的粒子系统生成（跨维度门两侧各自独立）。
 - 玩家距离 > `wind.soundRange` 时不生成（与音效共用监听距离，§6）。
 
@@ -349,8 +362,16 @@ volume = soundMaxVolume · clamp( V₀ / soundFullSpeed, 0, 1 )     （公式 16
 
 ## 6. 配置项清单（共 25 项）
 
-载体：NeoForge `ModConfigSpec`，建议文件 `config/wbw-sable-portal.toml` 的
-`wind` 段（实现期可调整，不影响键名）。解析失败/越界 → 回退默认值并 WARN 一次。
+载体：NeoForge `ModConfigSpec`（COMMON 类型），文件
+`config/wbw_sable_portals-common.toml` 的 `wind` 段（键名不受文件名影响）。
+
+**校验语义（裁决①，精确化）**：**解析失败 / NaN / 低于范围下界 → 该字段回退
+默认；高于范围上界 → 夹取到上界**（§8.4 用例即此语义；§6 旧表述"越界→回退
+默认"作废）。实现选择：`WindConfigLoader` 用 `define(key, 默认值)` 而非
+`defineInRange` —— TOML 层不夹取，原值直达 `WindConfig.fromMap`，避免 k=-1
+被 spec 夹成 0 而非回退 0.35；`WindConfig` compact constructor 对直接构造
+同样生效（防御纵深）。回退/夹取目前为静默（本层零依赖无日志），WARN 留待
+M3 接线层补上。
 
 | # | 键名 | 默认值 | 范围 | 说明 |
 |---|---|---|---|---|
@@ -398,7 +419,7 @@ volume = soundMaxVolume · clamp( V₀ / soundFullSpeed, 0, 1 )     （公式 16
 | 7.10 | **极端 ΔP** | 公式 1 结果被 `maxWindSpeed` 截断；结构受力（公式 7）同样用截断后的 V₀ |
 | 7.11 | **服务端 TPS 波动** | 力按 tick 施加（Δt 固定 1/20 s），不按墙钟时间缩放；卡顿时单位时间受力自然减少，可接受 |
 | 7.12 | **玩家施力落地性** | 对玩家走服务端 `setDeltaMovement`；若运行期验证 vanilla 不同步该速度给客户端 → 退化方案：对玩家改用逐 tick 位置修正（**实现期风险项**，M3 冒烟确认） |
-| 7.13 | **跨门瞬间的区域衔接** | 区域取 t ∈ (0, L]，门平面 t=0 只归属一侧各算一次，两侧不重叠；实体过门后由"吸"侧无缝切换到"吹"侧，方向连续，无双侧同时施力导致的振荡 |
+| 7.13 | **跨门瞬间的区域衔接** | 区域取 t ∈ (0, L)（开区间，裁决②：t=L 不含满足 §8.3；t=0 门平面为测度零边界，穿门实体被 ImmPtl 翻转、影响可忽略），门平面两侧各算一次、区域不重叠；实体过门后由"吸"侧无缝切换到"吹"侧，方向连续，无双侧同时施力导致的振荡 |
 | 7.14 | **门被破坏 / 实体移除** | 同 7.5；另需在门实体移除监听中立刻清状态，不等心跳 |
 
 ---
