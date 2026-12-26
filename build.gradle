@@ -63,6 +63,19 @@ repositories {
     // tterrag maven removed: its DNS is poisoned on this network and every
     // dependency in this build is served by Modrinth/CurseMaven/Central.
 
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = "RyanHCode Maven"
+                url = "https://maven.ryanhcode.dev/releases"
+            }
+        }
+        filter {
+            includeGroup "dev.ryanhcode.sable"
+            includeGroup "dev.ryanhcode.sable-companion"
+        }
+    }
+
     flatDir {
         dir "deps"
     }
@@ -146,6 +159,10 @@ mixin {
 
 dependencies {
     implementation "net.neoforged:neoforge:${neo_version}"
+
+    // Sable API — the sub-level library this addon extends
+    // (https://github.com/ryanhcode/sable); provided as a separate mod at runtime.
+    api "dev.ryanhcode.sable:sable-common-${minecraft_version}:${sable_version}"
     /*implementation "maven.modrinth:embeddium:Na1PoLYF"
     compileOnly "maven.modrinth:oculus:1.20.1-1.6.15a"*/
 
@@ -170,7 +187,8 @@ dependencies {
     implementation "maven.modrinth:oritech:0.16.2"
     implementation "maven.modrinth:architectury-api:13.0.8+neoforge"
     implementation "maven.modrinth:geckolib:DTo3uxPN"
-    implementation "maven.modrinth:stitch:4.0.1"
+    // stitch:4.0.1 removed — the project no longer exists on Modrinth (404)
+    // and this codebase has no references to it.
 
     // Create
     implementation "maven.modrinth:create:1.21.1-6.0.6"
