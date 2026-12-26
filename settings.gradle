@@ -4,7 +4,12 @@ pluginManagement {
         gradlePluginPortal()
         maven {
             name = 'NeoForged'
-            url = 'https://maven.neoforged.net/releases'
+            // The official maven.neoforged.net is unreachable from this network
+            // (GFW SNI block + DNS poisoning). Set neoforged_maven_url in
+            // ~/.gradle/gradle.properties to a mirror for local builds; the
+            // official URL remains the default (e.g. for CI).
+            url = providers.gradleProperty('neoforged_maven_url')
+                .getOrElse('https://maven.neoforged.net/releases')
         }
         maven {
             name = 'Fabric'

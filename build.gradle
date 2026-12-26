@@ -14,6 +14,24 @@ apply plugin: 'maven-publish'
 apply plugin: 'net.neoforged.gradle.userdev'
 apply plugin: 'net.neoforged.gradle.mixin'
 
+// NeoGradle auto-adds the NeoForged maven (maven.neoforged.net) which is
+// SNI-blocked on the maintainer's network. When neoforged_maven_url is set
+// (local ~/.gradle/gradle.properties), redirect any repo pointing at the
+// official host to that mirror. Registered early to catch repos added by the
+// plugins above as well as later ones.
+def neoforgedMirror = providers.gradleProperty('neoforged_maven_url').getOrNull()
+if (neoforgedMirror != null) {
+    repositories.all { repo ->
+        try {
+            if (repo.hasProperty('url') && repo.url?.toString()?.contains('maven.neoforged.net')) {
+                repo.setUrl(neoforgedMirror)
+                logger.lifecycle("Redirected NeoForged maven to ${neoforgedMirror}")
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+}
+
 version = mod_version
 group = mod_group_id
 
@@ -42,10 +60,8 @@ repositories {
             includeGroup "curse.maven"
         }
     }
-    maven {
-        name "tterrag maven"
-        url "https://maven.tterrag.com/"
-    }
+    // tterrag maven removed: its DNS is poisoned on this network and every
+    // dependency in this build is served by Modrinth/CurseMaven/Central.
 
     flatDir {
         dir "deps"
