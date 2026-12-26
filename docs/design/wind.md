@@ -1,17 +1,20 @@
 # 风系统设计文档（M3 实现前规格）
 
-- 状态：草案（待 lead 评审）
-- 日期：2026-12-26
-- 作者：wind-spec（task-3）
+- 状态：修订版（T1/T2/T3/T4 已据 spike-s2 关闭；待 lead 评审）
+- 日期：2026-12-26（初稿）／2026-12-26 修订（task-7）
+- 作者：wind-spec（task-3 初稿，task-7 修订）
 - 依赖文档：
   - [`spike-s1-render-context.md`](spike-s1-render-context.md)（ImmPtl × Sable 渲染上下文，R-E 位姿投影风险）
-  - `docs/design/spike-s2-sable-api.md`（Sable 气压查询 / 受力入口 / 位姿投影——**撰写本文时 task-2 尚未完成，相关内容标 TBD**）
+  - [`spike-s2-sable-api.md`](spike-s2-sable-api.md)（Sable 气压查询 / 受力入口 / 位姿投影；task-2 已完成，commit `5aaa7d2`，Sable main `b3ce94b2`——本文 T1/T2/T3/T4 据其结论关闭）
   - ADR-0001（ImmPtl Neo 6.0.7 基线）、ADR-0003（不引用 immersiveportals-x-sable）
 - 单位约定（全文适用）：世界 1 格 = 1 m（Sable 默认重力 −11 m/s² 佐证该约定）；
-  时间步长 Δt = 1/20 s（服务端每 tick 施加一次力，不按真实时间缩放）；
-  气压 P 的单位按 **atm** 解读（Sable `DimensionPhysics.DEFAULT_PRESSURE = 1.0`，
-  海平面 ≈ 1.0、地下封顶 1.5，为标准大气压的倍数），换算 1 atm = 101325 Pa
-  ——**该单位解读标 TBD，由 spike-s2 确认**。
+  时间步长 Δt = 1/20 s（服务端每 tick 施加一次实体力，不按真实时间缩放）；
+  气压 P 的单位按 **atm** 记法（**T4 已由 spike-s2 关闭**）：Sable
+  `DimensionPhysicsData.getAirPressure` = `base_pressure × Bezier(y)`，
+  `DEFAULT_PRESSURE = 1.0`，默认曲线海平面 y=63 处 1.0、地下封顶 1.5、
+  建造高度顶部 40 m 平滑归零（wiki `Dimension Physics Data.md` 与
+  `createDefault` 源码一致），即标准大气压的倍数 → 换算 1 atm = 101325 Pa 保留；
+  来源：spike-s2 §2.1–§2.2。
 
 ---
 
@@ -125,7 +128,7 @@ v_entity' = v_entity + Δv_tick
 ```
 A_door = w · h                    （门矩形世界单位面积，含缩放，§7.4）
 F_s = ½ · ρ · Cd · A_door · V₀² · structureForceScale      （公式 7）
-J   = F_s · Δt_physics            （线冲量，Δt_physics 默认 1/20 s，TBD 见 §9）
+J   = F_s · Δt_physics            （线冲量，Δt_physics = 事件 timeStep = 1/20/substepsPerTick）
 τ   = r × F_s                     （力矩，r = 施力点 − 结构质心）
 ```
 
@@ -133,9 +136,21 @@ J   = F_s · Δt_physics            （线冲量，Δt_physics 默认 1/20 s，T
   不是全局坐标）——经 `ForceTotal.applyImpulseAtPoint(J, point)` 施加，
   该接口一步同时产生线冲量与角冲量（τ 自动由 r×J 得出）。
 - 力方向 = 门洞处场方向（§1.2，取 t=0 处）。
-- 仅在门附着于子维度时执行；普通方块门只做实体阻力，不做结构受力。
-- 具体调用时机（`SablePrePhysicsTickEvent`？）、`ForceTotal` 获取路径、
-  局部坐标系原点约定：**TBD，依赖 spike-s2 的"受力入口"结论**（§9）。
+- 仅在门附着于子维度时执行（`SableCompanion.INSTANCE.getContaining(level, doorPos) != null`）；
+  普通世界的门没有 Sable 刚体，只做实体阻力，不做结构受力。
+- **调用链（T2 已由 spike-s2 关闭，确定）**：订阅 NeoForge 总线
+  `ForgeSablePrePhysicsTickEvent`（每 physics substep 触发一次）→
+  `ServerSubLevel.getOrCreateQueuedForceGroup(ForceGroup)` →
+  `QueuedForceGroup.applyAndRecordPointForce(plot 局部点, plot 局部力)`，
+  同一 substep 内即被 `applyQueuedForces` 消费生效；完整可编码模板见 §9.2。
+  - 施力必须**按 substep 幂等重算**（每个 substep 开头分组被 `reset()`）；
+  - 事件 `getTimeStep()` 即 Δt_physics（1/20/substepsPerTick）；
+  - 点与力**都要**做全局 → plot 局部变换（`transformPositionInverse` /
+    `transformNormalInverse`），力矩由 Sable 用 (point − 质心) × force 自动产生。
+- **残余不确定 U1（力单位 N vs N·s）**：`ForceTotal` javadoc 写 `[N]/[Nm]`，
+  但 Sable 内部 `BlockSubLevelLiftProvider` 计算力时乘了 timeStep，实际按
+  每 substep 脉冲消费 → 模板按 Sable 内部做法乘 `event.getTimeStep()`；
+  实现期冒烟验证方法（Δv = J/m）见 §9.2。
 
 ---
 
@@ -155,30 +170,53 @@ S_i = C_i + n̂_i · sampleOffset                    （公式 8）
 - `sampleOffset`（配置，默认 0.5 m）：把采样点推出门面，避免正好落在界面奇点；
   门平面倾斜时该偏移也会改变采样 Y，必须按法线投影计算（不能只取 C_i.y）。
 - 维度：`dim_i` = 侧 i 所在维度（A = 门实体所在维度，B = `Portal.dimensionTo`）。
+- **门附着于子维度时的坐标系（T3 已由 spike-s2 关闭）**：门实体在 plot 内时
+  C_i/n̂_i 持有的是 plot 局部坐标，查询气压与构造区域前必须经
+  `SableCompanion.INSTANCE.projectOutOfSubLevel(level, pos, dest)` 投影到全局
+  （该 API 自动处理 `LevelPoseProviderExtension` 位姿覆盖分支，勿手写
+  `logicalPose()`——spike-s2 §1.3/U5）。渲染侧客户端可用
+  `((ClientSubLevelAccess) sl).renderPose(pt)` 做帧间插值防抖；服务端逻辑只用
+  `logicalPose()` 等价的 `projectOutOfSubLevel`。距离判断一律用
+  `distanceSquaredWithSubLevels`（两端自动投影），禁止直接 `distanceToSqr`。
 
 ### 2.2 气压查询
 
 ```
-P_i = basePressure(dim_i) × bezier_{dim_i}(S_i.y)          （公式 9）
-ΔP  = P_A − P_B                                             （公式 10）
+S_i' = projectOutOfSubLevel(dim_i 的 level, S_i)        （公式 9a：先投影到全局 Y，必须）
+P_i  = DimensionPhysicsData.getAirPressure(level_i, S_i')   （公式 9）
+ΔP   = P_A − P_B                                            （公式 10）
 ```
 
-已确认的 Sable 事实（源码：`physics/config/dimension_physics/`，经镜像抓取）：
+**T1 已由 spike-s2 关闭——确切 API（服务端/客户端同一个静态入口）**：
 
-- `record DimensionPhysics(ResourceLocation dimension, int priority,
-  Optional<Float> universalDrag, Optional<Vector3f> baseGravity,
-  Optional<Double> basePressure, Optional<BezierResourceFunction> pressureFunction,
-  Optional<Vector3f> magneticNorth, boolean ignoreChunks)`；
-  `DEFAULT_PRESSURE = 1.0`。
-- `BezierResourceFunction.evaluateFunction(y)`：分段三次 Hermite/Bezier，
-  端点外取端值、结果 `max(…, 0)`；**空点集返回 1.0**；
-  单点集返回该点值。`createDefault(Level)` 构造以海平面为中心的指数衰减曲线
-  （斜率 −0.004、地下封顶 1.5、建造高度上限前 40 m 平滑归零）。
+```java
+import dev.ryanhcode.sable.physics.config.dimension_physics.DimensionPhysicsData;
+import dev.ryanhcode.sable.companion.SableCompanion;
 
-**运行时查询入口（如何从 (dimension, y) 拿到 DimensionPhysics）——TBD**：
-待 spike-s2 给出注册表/网络同步（`ClientboundDimensionPhysicsPacket`）的确切
-读取路径；在此之前本文按"存在服务端 `DimensionPhysics` 查询 API + 客户端
-已同步同名数据"的假设设计，接口签名见 §9。
+// 门 A/B 侧各自维度的 Level 实例 + 投影后的全局点
+double pA = DimensionPhysicsData.getAirPressure(levelA,
+        SableCompanion.INSTANCE.projectOutOfSubLevel(levelA, JOMLConversion.toJOML(S_A), new Vector3d()));
+double pB = DimensionPhysicsData.getAirPressure(levelB,
+        SableCompanion.INSTANCE.projectOutOfSubLevel(levelB, JOMLConversion.toJOML(S_B), new Vector3d()));
+double dP = pA - pB;   // atm；|dP| < ε(0.005) 时视为 0
+```
+
+- 内部语义（源码已核对）：`getAirPressure = of(level).basePressure × curve(y)`，
+  `basePressure`/`pressureFunction` 缺项逐级回退 `getDefault(level)`。
+- **查询前必须投影到全局 Y**（公式 9a）——两处先例：
+  - Sable 自身升力 `BlockSubLevelLiftProvider`：`pose.transformPosition(LIFT_POS)` 后再查；
+  - Create Aeronautics 热气球 `BlockEntityLiftingGasProvider`：
+    `Sable.HELPER.projectOutOfSubLevel(...)` 后再查。
+  否则读到 plot 局部极端坐标 Y，曲线取值完全错误。
+- 无 `(ResourceKey<Level>, y)` 重载——调用方必须持有对应 `Level` 实例。
+- 服务端数据源：datapack `/data/<ns>/dimension_physics/<name>.json` →
+  `DimensionPhysicsData.ReloadListener` → 静态表 `DIMENSION_PHYSICS_DATA`
+  （priority 高者胜，数据包默认 1000 覆盖内置 0）。客户端经
+  `ClientboundDimensionPhysicsPacket`（Veil TCP 包 `sable:dimension_physics`，
+  含完整 Bezier 曲线）在登录/数据重载时由 `SableCommonEvents.syncDataPacket`
+  同步 → 客户端与服务端调用**完全相同**。
+- Create Aeronautics **没有**独立气压封装层，直接依赖 `DimensionPhysicsData`
+  即可，与 CA 不产生分叉（spike-s2 §2.4）。
 
 ### 2.3 判定
 
@@ -209,6 +247,9 @@ L    = min(wind.regionMaxLength, max(w, h))             （公式 13）
 - β = `wind.regionTaper`（默认 **0.25**）：t=0 处截面恰为门矩形（§任务要求
   "截面=门矩形"即指 mouth 处），沿 t 线性外扩成锥台；β=0 退化为直柱。
 - 两侧区域分别位于各自维度：R_A ⊂ dim_A，R_B ⊂ dim_B。
+- 门附着于子维度时，C_i/n̂_i/û/v̂ 先经 `projectOutOfSubLevel` 投影到全局再
+  构造 R_i（§2.1）；实体判定在全局坐标系进行（候选实体 AABB 查询用投影后的
+  保守 AABB）。
 
 ### 3.2 区内风速分布
 
@@ -346,12 +387,12 @@ volume = soundMaxVolume · clamp( V₀ / soundFullSpeed, 0, 1 )     （公式 16
 | # | 情形 | 处理 |
 |---|---|---|
 | 7.1 | **ΔP = 0 / \|ΔP\| < ε** | 静默：不施力、不生成粒子/音效；若此前激活过，发一个 active=0 的状态包后停发 |
-| 7.2 | **维度缺省气压曲线** | 该维度无 `DimensionPhysics` 记录 → 用 `basePressure` 默认 1.0；`pressureFunction` 为空 → `evaluateFunction` 返回 1.0（Sable 源码确认）；两侧回退后 ΔP=0 → 静默。完全无记录时可退 `createDefault(level)` 等价曲线（TBD 于 spike-s2 确认注册表语义） |
+| 7.2 | **维度缺省气压曲线** | 无需本模组做任何特判（**T1 关闭后确认**）：`getAirPressure` 内部 `of(level)` 缺配置 → `getDefault(level)` 惰性生成 `createDefault(level)` 曲线（海平面 1.0、地下 ≤1.5、顶部平滑归零）并缓存；`basePressure`/`pressureFunction` 缺项也逐级回退 default。两侧均回退同值 → ΔP=0 → 静默。**前提**：客户端已收到 `ClientboundDimensionPhysicsPacket`；未收到前客户端查询同样走 `getDefault` 回退（语义安全，spike-s2 U4） |
 | 7.3 | **NaN / Inf 防护** | 公式 1/2/3/14 的输入输出全部 `isFinite` 校验；任一非法 → 本 tick 跳过该门，WARN 限频（每门 1 次/分钟）；最终 V₀ 夹到 [0, maxWindSpeed]；配置解析 NaN → 回退默认 |
 | 7.4 | **缩放门** | w、h 一律取**世界单位实际尺寸**（含 `Portal.scaling`；若 `width/height` 字段未含缩放则乘 `getScale()`——以渲染尺寸为准，实现期校验）。`A_door = w·h`、区域、A_proj 全部按世界单位；缩放只改面积/区域，不改公式 1。缩放后 w≤0 或非有限 → 该门禁用风 |
 | 7.5 | **门卸载 / 禁用** | 激活条件 = 门实体存在 ∧所在维度已加载 ∧ `wind.enabled` ∧ 门未被禁用。条件失效 → 发 active=0 包、清客户端状态、停粒子音效；服务端停止扫描 |
 | 7.6 | **跨维度门** | 两侧各按自身 (dim_i, y_i) 查气压（§2）；状态包只带 ΔP 标量，客户端无需目标维度的气压数据；目标维度未加载时气压仍可查（维度属性，不依赖区块），但 destination 若依赖未加载的目标门实体 → 回退 `Portal.destination` 字段（§9） |
-| 7.7 | **门随子维度移动** | 采样点 S_i 与区域 R_i 每 tick 用最新位姿投影重算（spike-s1 R-E）；位姿投影失败 → 沿用上一 tick 结果，连续 20 tick 失败 → 本 tick 静默并 WARN |
+| 7.7 | **门随子维度移动** | 采样点 S_i 与区域 R_i 每 tick 用最新位姿投影重算：统一走 `SableCompanion.INSTANCE.projectOutOfSubLevel`（自动覆盖 `LevelPoseProviderExtension` 位姿分支，spike-s2 §1.3/U5）；位姿投影失败 → 沿用上一 tick 结果，连续 20 tick 失败 → 本 tick 静默并 WARN |
 | 7.8 | **两侧同 (dim, y)** | 同维同高门对（如平开门镜像）→ ΔP ≡ 0 → 永久静默（正常情况，非错误） |
 | 7.9 | **乘骑 / 容器实体** | 只对载具（root vehicle）施力，乘客跳过，避免 N 次叠加；活体/玩家/掉落物一视同仁，旁观者跳过；创造模式玩家默认仍受力（可后续加配置） |
 | 7.10 | **极端 ΔP** | 公式 1 结果被 `maxWindSpeed` 截断；结构受力（公式 7）同样用截断后的 V₀ |
@@ -428,7 +469,7 @@ volume = soundMaxVolume · clamp( V₀ / soundFullSpeed, 0, 1 )     （公式 16
 
 ---
 
-## 9. 与 ImmPtl / Sable 的接口假设
+## 9. 与 ImmPtl / Sable 的接口（假设与确定结论）
 
 ### 9.1 ImmPtl 门实体数据（本地源码已核对）
 
@@ -454,25 +495,103 @@ volume = soundMaxVolume · clamp( V₀ / soundFullSpeed, 0, 1 )     （公式 16
 - **A3（区域/采样每 tick 重算）**：门是 Entity，位置/法线随 tick 更新直接读取，
   无需额外订阅。
 
-### 9.2 Sable 接口
+### 9.2 Sable 接口（T1/T2/T3/T4 已据 spike-s2 关闭 → 确定结论）
 
-已确认（Sable 源码镜像，`physics/config/dimension_physics/`）：
+来源：[`spike-s2-sable-api.md`](spike-s2-sable-api.md)（commit `5aaa7d2`，
+Sable main `b3ce94b2` 源码镜像逐行核对）。与本文初稿冲突处**以 spike-s2 为准**。
 
-- `DimensionPhysics` record 字段与 `DEFAULT_PRESSURE = 1.0`（§2.2）；
-- `BezierResourceFunction.evaluateFunction(y)` 的空曲线/端点/非负语义（§2.2）；
-- 单位为 atm 倍数（本文物理解读依据）。
+| # | 原 TBD | 状态 | 确定结论（落点） |
+|---|---|---|---|
+| T1 | 气压运行时查询入口 | **已关闭** | `DimensionPhysicsData.getAirPressure(Level, Vector3dc)` 静态入口，服务端/客户端同一类；客户端数据经 `ClientboundDimensionPhysicsPacket` 同步；无配置维度走 `createDefault` 惰性曲线；**查询前必须 `projectOutOfSubLevel` 投影到全局 Y**（Sable 升力 + CA 热气球两处先例）→ §2.2 公式 9a |
+| T2 | 受力入口/时机/坐标系 | **已关闭（留 U1 单位验证）** | `ForgeSablePrePhysicsTickEvent`（NeoForge 总线，每 physics substep）→ `ServerSubLevel.getOrCreateQueuedForceGroup(...)` → `applyAndRecordPointForce(plot 局部点, plot 局部力)`，同 substep 生效；点与力均需 `transformPositionInverse`/`transformNormalInverse`；模板见下 |
+| T3 | 位姿投影 API | **已关闭** | `SableCompanion.INSTANCE.projectOutOfSubLevel(level, pos, dest)`（勿手写 `logicalPose()`，自动覆盖位姿分支）；帧间插值用 `ClientSubLevelAccess.renderPose(pt)`；距离用 `distanceSquaredWithSubLevels` → §2.1、§3.1、7.7 |
+| T4 | 气压单位 | **已关闭** | 按 atm 记法保留：`DEFAULT_PRESSURE = 1.0`、默认曲线海平面 1.0/地下 ≤1.5/顶部 40 m 归零（wiki + `createDefault` 一致）→ 换算常数 101325 保留，见文档头部 |
 
-**TBD（依赖 task-2 产出 `docs/design/spike-s2-sable-api.md`，撰写本文时尚未完成）**：
+**T2 可直接编码的调用模板**（spike-s2 §3.4，M3 结构受力实现起点）：
 
-| # | TBD 项 | 影响 |
+```java
+import dev.ryanhcode.sable.neoforge.event.ForgeSablePrePhysicsTickEvent;
+import dev.ryanhcode.sable.api.physics.force.ForceGroups;
+import dev.ryanhcode.sable.sublevel.ServerSubLevel;
+import dev.ryanhcode.sable.sublevel.SubLevel;
+import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import net.neoforged.bus.api.SubscribeEvent;
+import org.joml.Vector3d;
+
+@SubscribeEvent
+public static void onPrePhysicsTick(final ForgeSablePrePhysicsTickEvent event) {
+    final var sys = event.getPhysicsSystem();
+    final double dt = event.getTimeStep();          // 1/20/substepsPerTick
+    final var container = SubLevelContainer.getContainer(sys.getLevel());
+    if (container == null) return;
+
+    for (final SubLevel raw : container.getAllSubLevels()) {
+        if (!(raw instanceof final ServerSubLevel sub) || sub.isRemoved()) continue;
+
+        final Vector3d globalForce = computeWindForceOnDoor(sub);   // 公式 7 [N]
+        final Vector3d globalPoint = computeDoorCenterGlobal(sub);  // 门中心（全局）
+
+        // 全局 → plot 局部：点与力都要转！
+        final Vector3d localPoint = sub.logicalPose()
+                .transformPositionInverse(globalPoint, new Vector3d());
+        final Vector3d localForce = sub.logicalPose()
+                .transformNormalInverse(globalForce, new Vector3d())
+                .mul(dt);                            // 见 U1（单位按 substep 脉冲）
+
+        // 点力 + 力矩（τ 由 Sable 用 (point − 质心) × force 自动产生），同 substep 生效
+        sub.getOrCreateQueuedForceGroup(ForceGroups.LIFT.get())   // 先复用内置组，见 U2
+           .applyAndRecordPointForce(localPoint, localForce);
+    }
+}
+```
+
+要点（spike-s2 §3.2–§3.4）：
+
+- 事件**每个 game tick 触发 `substepsPerTick` 次**，分组在每 substep 开头
+  `reset()` → 施力必须按 substep 幂等重算；
+- 立即式等价入口：`sys.getPhysicsHandle(subLevel).applyImpulseAtPoint(localPoint, localForce)`；
+- 门不在任何子维度（`getContaining == null`）→ 无 Sable 刚体可施力，
+  结构受力分支直接跳过（对应 §1.4）。
+
+**残余不确定项（实现期关闭）**：
+
+| # | 项 | 验证方法 |
 |---|---|---|
-| T1 | 服务端/客户端按 (dimension, y) 查询气压的确切入口（注册表 / `ClientboundDimensionPhysicsPacket` 读取路径）；Create: Aeronautics 是否另有封装 | §2.2 公式 9 的调用代码；7.2 回退语义 |
-| T2 | `ForceTotal.applyImpulseAtPoint` 的获取路径、事件时机（`SablePrePhysicsTickEvent`？）、参数坐标系（plot 局部）、Δt_physics | §1.4 公式 7 的调用模板 |
-| T3 | 位姿投影 API（`logicalPose()/lastPose()/projectOutOfSubLevel` 等）与门附着结构时 C_i/n̂_i 的计算方式 | §2.1 公式 8、7.7 |
-| T4 | 气压单位是否确为 atm（而非 Pa 或无量纲倍数） | §头部单位换算常数 101325 |
+| U1 | 力单位 N vs N·s（javadoc 写 [N]，但 Sable 内部乘 timeStep，疑为每 substep 脉冲） | M3 冒烟：给已知质量结构施已知 J，测结构速度变化，核对 **Δv = J/m**；确认后固定公式 7 的 dt 系数 |
+| U2 | 第三方向 `sable:force_groups` 注册自定义 ForceGroup 的方式未验证 | 本期复用内置组（LIFT/PROPULSION/DRAG），仅影响 GUI 分组，不影响物理 |
+| U3 | `ClientboundDimensionPhysicsPacket` 具体发送挂点未逐行确认 | 客户端首包前查询天然回退 `getDefault`，语义安全（§7.2） |
+| U4 | `projectOutOfSubLevel` 内 `LevelPoseProviderExtension` 分支激活条件未深挖 | 统一走该 API 即自动覆盖两分支（spike-s2 U5） |
+| U5 | `Pose3d.scale()` 是否参与 `transformPosition` 未逐行验证 | 若缩放门投影偏差，优先查此处（spike-s2 U7，M1 联动） |
 
-**M3 开工前置条件：T1–T3 必须由 spike-s2 关闭；T4 若结论不同，只改公式 1 的
-换算常数与配置单位标注，不影响结构。**
+### 9.3 可选增强评估：`SubLevelHelper.registerWindProvider`（U8）
+
+`dev.ryanhcode.sable.api.SubLevelHelper.registerWindProvider(
+BiFunction<Vector3dc, Level, Vector3dc>)` 是 Sable 预留的风速提供者注册点；
+`getVelocityRelativeToAir(level, pos, dest)` = 结构速度 − 所有已注册 provider
+的风速。**潜在收益**：把门间风注册为 provider 后，Create Aeronautics 的气动
+计算（`getVelocityRelativeToAir` 消费方）可直接受益于本模组的风，无需 CA 侧适配。
+
+**评估结论：不作主路径，列为可选增强。** 理由：
+
+1. 该类标注 `@ApiStatus.Internal`，Sable 版本升级可能移除或改签名（U8）；
+2. provider 查询按**点**调用，而门间风是区域场（§3），注册语义需要
+   "按点求 V(t)+方向"的完整实现，成本不低；
+3. 主路径（实体阻力 + 结构受力 + 表现层）不依赖它。
+
+触发条件：M3 完成后若确需 CA 气动联动，再以**可选集成**（Sable 在场 + 版本
+探测）形式实现，失败时静默降级，并在升级 Sable 时回归验证。
+
+### 9.4 仍存留的不确定项汇总（本期关闭 T1–T4 后）
+
+| # | 不确定项 | 来源 | 影响 |
+|---|---|---|---|
+| U1 | 结构受力单位 N vs N·s | spike-s2 | 公式 7 的 dt 系数；冒烟 Δv=J/m 关闭 |
+| U2 | 自定义 ForceGroup 注册方式 | spike-s2 | 仅 GUI 分组，不阻塞 |
+| U3 | 气压同步包发送挂点 | spike-s2 | 已有安全回退 |
+| U4/U5 | 位姿覆盖分支 / Pose3d scale 参与投影 | spike-s2 | 缩放门投影精度，M1 联动 |
+| U6 | `SubLevelHelper` @Internal 稳定性 | spike-s2 | 仅影响可选增强（§9.3） |
+| A1/A2 | ImmPtl 门对 API 名称 / width·height 是否含 scaling | 本地实现期确认 | 门对关联与缩放面积，实现期一次对照即可 |
+| R12 | 玩家 `setDeltaMovement` 是否同步客户端 | 本文 §7.12 | M3 冒烟决定是否退化位置修正 |
 
 ---
 
@@ -487,7 +606,7 @@ volume = soundMaxVolume · clamp( V₀ / soundFullSpeed, 0, 1 )     （公式 16
 | 5–6 | 加速度与逐 tick 离散化 | 1.3 |
 | 7 | 结构受力 F_s 与冲量 J | 1.4 |
 | 8 | 采样点 S_i = C_i + n̂_i·d | 2.1 |
-| 9–10 | 气压 P_i 与 ΔP | 2.2–2.3 |
+| 9–10 | 气压投影 9a 与查询 9、ΔP 10 | 2.2 |
 | 11–13 | 锥形区域 R_i、锥度、长度 L | 3.1 |
 | 14 | 区内风速 V(t) | 3.2 |
 | 15 | 粒子生成速率 N | 5.1 |
